@@ -82,6 +82,47 @@ class SurveyPartsTests(SurveyPartsBase):
         self.assertEqual(back.status_code, 200)
         self.assertContains(back, 'checked')                                      # saved answer restored
 
+    def test_review_list_offers_every_answered_question_and_no_later_ones(self):
+        self.answer_up_to(17)                    # screening + part 1 + 2 questions of part 2
+
+        page = self.client.get(self.url(18))
+        html = page.content.decode()
+
+        self.assertContains(page, 'id="review-select"')
+        for index in range(19):                  # answered ones and the current one
+            self.assertIn(f'value="{self.url(index)}"', html)
+        self.assertNotIn(f'value="{self.url(19)}"', html)
+        self.assertNotContains(page, 'id="review-note"')          # not revisiting: no note
+        # Part 1 (finished) links back to its first question; Part 3 (not reached) does not link.
+        self.assertIn(f'href="{self.url(1)}" aria-label="Go to Part 1', html)
+        self.assertNotIn('aria-label="Go to Part 3', html)
+
+    def test_revisiting_shows_the_answer_and_a_way_back_to_where_you_left_off(self):
+        self.answer_up_to(17)
+
+        page = self.client.get(self.url(5))
+
+        self.assertContains(page, 'id="review-note"')
+        self.assertContains(page, f'id="resume-link"')
+        self.assertIn(f'href="{self.url(18)}" class="btn btn-sm btn-outline-primary" id="resume-link"',
+                      page.content.decode())
+        self.assertContains(page, 'checked')
+
+    def test_changing_an_earlier_answer_saves_it_and_moves_on(self):
+        self.answer_up_to(17)
+        question = self.questions[5]
+        second = question.choices.order_by('id').last()
+
+        response = self.client.post(self.url(5), {f'question_{question.id}': str(second.id)})
+
+        self.assertRedirects(response, self.url(6), fetch_redirect_response=False)
+        answer = Answer.objects.get(response__user=self.user, question=question)
+        self.assertEqual(list(answer.selected_choices.all()), [second])
+        self.assertEqual(SurveyResponse.objects.get(user=self.user).answers.count(), 18)   # no duplicate
+
+    def test_no_review_list_on_the_first_question(self):
+        self.assertNotContains(self.client.get(self.url(0)), 'id="review-select"')
+
     def test_another_category_is_blocked_until_the_survey_is_finished(self):
         self.answer_up_to(2)
 
