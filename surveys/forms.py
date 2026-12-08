@@ -589,7 +589,23 @@ class SurveyResponseForm(forms.Form):
     def add_question_field(self, question):
         field_name = f'question_{question.id}'
         help_text = getattr(question, 'help_text', '') or ''
-        
+        options = list(question.choices.all())
+
+        if any(c.is_disqualifying for c in options):
+            # Screening Gate (it has untruthful options), whatever type it was saved as:
+            # pick ONE option, or type an answer that isn't listed in the box below.
+            self.fields[field_name] = forms.ChoiceField(
+                label=question.question_text,
+                required=False,                       # an option OR typed text (see clean)
+                choices=[(str(c.id), c.choice_text) for c in options],
+                widget=forms.RadioSelect(attrs={'class': 'form-check-input'}),
+                help_text=help_text,
+            )
+            self.fields[field_name].question = question
+            self.fields[field_name].screening = True
+            self.add_not_listed_field(question, field_name)
+            return
+
         if question.question_type == 'text':
             self.fields[field_name] = forms.CharField(
                 label=question.question_text,
@@ -656,7 +672,11 @@ class SurveyResponseForm(forms.Form):
 
     def add_not_listed_field(self, question, choice_field_name):
         """Screening question: an always-visible box to type an answer that isn't listed."""
-        label = question.not_listed_label or 'brand'      # wording per category; generic if not set
+        label = question.not_listed_label
+        if not label and self.survey is not None and self.survey.category_id:
+            from .survey_import import not_listed_label    # from the category name, e.g. "restaurant"
+            label = not_listed_label(self.survey.category.name)
+        label = label or 'brand'                           # generic when nothing else fits
         field = forms.CharField(
             label=f'Not listed? Type the name of the {label} you use',
             required=False,
@@ -693,7 +713,8 @@ class SurveyResponseForm(forms.Form):
 
         for field_name, field in self.fields.items():
             question = getattr(field, 'question', None)
-            if not question or question.question_type not in ['single_choice', 'multiple_choice']:
+            screening = getattr(field, 'screening', False)
+            if not question or (question.question_type not in ['single_choice', 'multiple_choice'] and not screening):
                 continue
             if field_name.endswith('_other'):
                 continue
@@ -702,7 +723,9 @@ class SurveyResponseForm(forms.Form):
             other_text = (cleaned_data.get(f'{field_name}_other') or '').strip()
             other_selected = False
 
-            if question.question_type == 'multiple_choice':
+            if screening:
+                other_selected = False
+            elif question.question_type == 'multiple_choice':
                 other_selected = self.OTHER_CHOICE_VALUE in (answer_value or [])
             else:
                 other_selected = answer_value == self.OTHER_CHOICE_VALUE
@@ -710,11 +733,13 @@ class SurveyResponseForm(forms.Form):
             if other_selected and not other_text:
                 self.add_error(f'{field_name}_other', 'Please type your "Other" answer.')
 
-            # Screening question with a type-your-own box: tick an option or type one.
+            # Screening Gate: choose one option, or type yours - one answer, not both.
             other_field = self.fields.get(f'{field_name}_other')
-            if (getattr(other_field, 'not_listed', False) and question.is_required
-                    and not answer_value and not other_text and field_name not in self.errors):
-                self.add_error(field_name, 'Please select at least one option, or type yours in the box below.')
+            if getattr(other_field, 'not_listed', False) and field_name not in self.errors:
+                if answer_value and other_text:
+                    self.add_error(field_name, 'Please choose one option or type yours in the box - not both.')
+                elif question.is_required and not answer_value and not other_text:
+                    self.add_error(field_name, 'Please choose one option, or type yours in the box below.')
 
         return cleaned_data
 

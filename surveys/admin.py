@@ -2232,9 +2232,9 @@ class ScreeningQuestionAdmin(SafeDeleteAdminMixin, admin.ModelAdmin):
     list_per_page = 50
     fieldsets = (
         (None, {
-            'description': 'The Screening Gate is the first question of a survey. Users tick the brands they '
-                           'genuinely use; ticking an untruthful (red) option ends the survey and suspends their '
-                           'account for 7 days. Users can also type a brand that is not listed.',
+            'description': 'The Screening Gate is the first question of a survey. Users choose the one brand they '
+                           'genuinely use; choosing an untruthful (red) option ends the survey and suspends their '
+                           'account for 7 days. Instead of choosing, users can type a brand that is not listed.',
             'fields': ('survey', 'question_text', 'not_listed_label'),
         }),
     )
@@ -2245,7 +2245,7 @@ class ScreeningQuestionAdmin(SafeDeleteAdminMixin, admin.ModelAdmin):
 
     def save_model(self, request, obj, form, change):
         obj.order = 0
-        obj.question_type = 'multiple_choice'
+        obj.question_type = 'single_choice'       # one option, or typed in the not-listed box
         obj.is_required = True
         super().save_model(request, obj, form, change)
         obj.surveys.set([form.cleaned_data['survey']])

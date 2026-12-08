@@ -191,6 +191,25 @@
     }
     .survey-parts .part-step.done { background: #d1fae5; color: #047857; }
     .survey-parts .part-step.current { background: #0d6efd; color: #fff; box-shadow: 0 2px 8px rgba(13, 110, 253, 0.35); }
+    .survey-parts .part-step > a {
+        display: flex; align-items: center; justify-content: center;
+        width: 100%; height: 100%; border-radius: inherit; color: inherit; text-decoration: none;
+    }
+    .survey-parts .part-step > a:hover, .survey-parts .part-step > a:focus-visible { box-shadow: 0 0 0 2px #10b981 inset; }
+
+    /* Review: revisit and change answers already given in this survey */
+    .review-bar {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem;
+        margin-bottom: 1rem; padding: 0.6rem 0.75rem;
+        border: 1px solid #e5e7eb; border-radius: 0.6rem; background: #f9fafb;
+    }
+    .review-bar label { margin: 0; font-size: 0.85rem; font-weight: 600; color: #374151; white-space: nowrap; }
+    .review-bar select { flex: 1 1 220px; min-width: 0; font-size: 0.85rem; }
+    .review-note {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem;
+        margin-bottom: 1rem; padding: 0.6rem 0.85rem;
+        border-radius: 0.6rem; background: #fff8e6; border: 1px solid #fde68a; color: #7a5b00; font-size: 0.9rem;
+    }
 
     .section-banner {
         display: flex;
@@ -372,6 +391,7 @@
     }
     .sg-option input:focus-visible ~ .sg-tick { box-shadow: 0 0 0 3px rgba(13, 110, 253, 0.3); }
     .sg-option input:checked ~ .sg-tick { background: #0d6efd; border-color: #0d6efd; color: #fff; }
+    .sg-option input[type="radio"] ~ .sg-tick { border-radius: 50%; }   /* one choice: round tick */
     .sg-option.is-checked { border-color: #0d6efd; background: #eef5ff; box-shadow: 0 0 0 1px #0d6efd inset; }
     .sg-not-listed {
         margin-top: 1rem;
@@ -444,7 +464,9 @@
                     <ol class="survey-parts" aria-label="Survey parts">
                         {% for step in part_steps %}
                         <li class="part-step{% if part and step.number < part %} done{% elif step.number == part %} current{% endif %}"{% if step.title %} title="Part {{ step.number }}: {{ step.title }}"{% endif %}{% if step.number == part %} aria-current="step"{% endif %}>
+                            {% if step.url and step.number != part %}<a href="{{ step.url }}" aria-label="Go to Part {{ step.number }}{% if step.title %}: {{ step.title }}{% endif %}">{% endif %}
                             {% if part and step.number < part %}<i class="fas fa-check" aria-hidden="true"></i>{% else %}{{ step.number }}{% endif %}
+                            {% if step.url and step.number != part %}</a>{% endif %}
                         </li>
                         {% endfor %}
                     </ol>
@@ -479,6 +501,28 @@
                         {% csrf_token %}
                         <input type="hidden" name="current_question_id" value="{{ current_question.id }}">
                         <input type="hidden" name="elapsed_seconds" id="elapsed-seconds" value="0">
+
+                        {% if resume_index > 0 %}
+                        <div class="review-bar" id="review-bar">
+                            <label for="review-select"><i class="fas fa-clock-rotate-left me-1"></i>Review your answers</label>
+                            <select id="review-select" class="form-select form-select-sm" aria-label="Go to a question you have answered">
+                                {% for group in review_groups %}
+                                <optgroup label="{% if group.part %}Part {{ group.part }}{% else %}Before Part 1{% endif %}">
+                                    {% for q in group.questions %}
+                                    <option value="{{ q.url }}"{% if q.current %} selected{% endif %}>{{ q.label }}{% if not q.answered %} (not answered yet){% endif %}</option>
+                                    {% endfor %}
+                                </optgroup>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% endif %}
+
+                        {% if is_reviewing %}
+                        <div class="review-note" id="review-note" role="note">
+                            <span><i class="fas fa-pen-to-square me-1"></i>You have already answered this question. Change your answer and save, or carry on where you left off.</span>
+                            <a href="{{ resume_url }}" class="btn btn-sm btn-outline-primary" id="resume-link">Back to where I left off &rarr;</a>
+                        </div>
+                        {% endif %}
                         
                         {% if screening_field %}
                         <div class="screening-gate" id="screening-gate">
@@ -487,7 +531,6 @@
                                 <span class="sg-step">Mandatory &middot; before Part 1</span>
                             </div>
                             <h2 class="sg-question">{{ current_question.question_text|linebreaksbr }}</h2>
-                            <p class="sg-hint"><i class="far fa-square-check me-1"></i>Select all that apply.</p>
 
                             <div class="sg-honesty" role="note">
                                 <i class="fas fa-circle-info"></i>
@@ -516,7 +559,7 @@
                                     <i class="fas fa-pen me-1"></i>{{ screening_other_field.label }}
                                 </label>
                                 {{ screening_other_field }}
-                                <small class="sg-not-listed-help">Optional &mdash; you can tick options above, type yours here, or both.</small>
+                                <small class="sg-not-listed-help">Choose one option above, or type yours here instead.</small>
                                 {% if screening_other_field.errors %}
                                 <div class="invalid-feedback">{{ screening_other_field.errors|join:", " }}</div>
                                 {% endif %}
@@ -701,6 +744,27 @@
         input.addEventListener('change', updateScreeningTiles);
     });
     updateScreeningTiles();
+
+    // Review your answers: jump to any question already answered.
+    var reviewSelect = document.getElementById('review-select');
+    if (reviewSelect) {
+        reviewSelect.addEventListener('change', function() {
+            if (reviewSelect.value) window.location.href = reviewSelect.value;
+        });
+    }
+
+    // Screening Gate: one answer - a chosen option OR typed text, never both.
+    var notListed = document.querySelector('#screening-not-listed input');
+    if (notListed) {
+        notListed.addEventListener('input', function() {
+            if (!notListed.value.trim()) return;
+            document.querySelectorAll('.sg-option input').forEach(function(input) { input.checked = false; });
+            updateScreeningTiles();
+        });
+        document.querySelectorAll('.sg-option input').forEach(function(input) {
+            input.addEventListener('change', function() { if (input.checked) notListed.value = ''; });
+        });
+    }
 });
 
 // Survey timer: counts up from the time already spent, only while the page is visible.

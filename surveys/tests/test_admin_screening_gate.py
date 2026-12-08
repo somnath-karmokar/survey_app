@@ -58,7 +58,7 @@ class ScreeningGateAdminTests(TestCase):
 
         self.assertEqual(response.status_code, 302)
         gate = ScreeningQuestion.objects.get(surveys=self.cinema)
-        self.assertEqual((gate.order, gate.question_type, gate.not_listed_label), (0, 'multiple_choice', 'cinema chain'))
+        self.assertEqual((gate.order, gate.question_type, gate.not_listed_label), (0, 'single_choice', 'cinema chain'))
         self.assertEqual(sorted(gate.choices.filter(is_disqualifying=True).values_list('choice_text', flat=True)),
                          ['Britannia Theatres', 'None of the above'])
 

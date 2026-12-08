@@ -73,7 +73,7 @@ class ParserTests(TestCase):
         self.assertEqual(doc['name'], 'Fast Food Chains')
         self.assertEqual(doc['warnings'], [])
         screening = doc['screening']
-        self.assertEqual(screening['type'], 'multiple_choice')
+        self.assertEqual(screening['type'], 'single_choice')            # one option, or typed in
         self.assertEqual([(o['text'], o['red']) for o in screening['options']],
                          [('Burger Place', False), ('KFC', False), ('Foodie', True), ('Burgerama', True),
                           ('None of the above', True)])
@@ -127,7 +127,7 @@ class ReplaceSurveysCommandTests(TestCase):
         survey = Survey.objects.get(category__country=self.uk)
         questions = list(survey.questions.order_by('order'))
         self.assertEqual(len(questions), 4)                                     # screening + 3
-        self.assertEqual(questions[0].question_type, 'multiple_choice')
+        self.assertEqual(questions[0].question_type, 'single_choice')
         self.assertEqual(sorted(questions[0].choices.filter(is_disqualifying=True).values_list('choice_text', flat=True)),
                          ['Burgerama', 'Foodie', 'None of the above'])
         self.assertEqual(questions[0].not_listed_label, 'fast food chain')
@@ -202,11 +202,11 @@ class UntruthfulAnswerTests(TestCase):
         self.assertTrue(can_take, message)
 
     def test_suspension_is_recorded_and_explained_on_the_profile(self):
-        self.answer_screening(self.real, self.fake, other='Burger Barn')
+        self.answer_screening(self.fake)
 
         record = SurveySuspension.objects.get(user=self.user)
         self.assertEqual((record.category_name, record.untruthful_list), ('Fast Food Chains', ['Foodie']))
-        self.assertEqual(record.selected_list, ['KFC', 'Foodie', 'Burger Barn (typed in)'])
+        self.assertEqual(record.selected_list, ['Foodie'])
         profile = self.client.get(reverse('surveys:user_profile'))
         self.assertContains(profile, 'id="suspension-details"')
         self.assertContains(profile, 'Which have you visited?')
@@ -254,8 +254,40 @@ class UntruthfulAnswerTests(TestCase):
     def test_must_tick_an_option_or_type_one(self):
         response = self.client.post(reverse('surveys:survey_question', args=[self.survey.id, 0]), {})
 
-        self.assertContains(response, 'Please select at least one option, or type yours in the box below.')
+        self.assertContains(response, 'Please choose one option, or type yours in the box below.')
         self.assertFalse(SurveyResponse.objects.exists())
+
+    def test_one_answer_only_option_or_typed_not_both(self):
+        response = self.answer_screening(self.real, other='Burger Barn')
+
+        self.assertContains(response, 'Please choose one option or type yours in the box - not both.')
+        self.assertFalse(SurveyResponse.objects.exists())
+
+    def test_screening_is_one_choice_with_no_select_all_hint(self):
+        page = self.client.get(reverse('surveys:survey_question', args=[self.survey.id, 0]))
+
+        self.assertNotContains(page, 'Select all that apply')
+        name = f'name="question_{self.screening.id}"'
+        self.assertContains(page, f'type="radio" {name}', count=2)
+        self.assertNotContains(page, f'type="checkbox" {name}')
+
+    def test_single_choice_screening_also_has_the_typed_box(self):
+        # Admins switched most gates to single choice; the box must still be there (Restaurants).
+        Question.objects.filter(pk=self.screening.pk).update(question_type='single_choice')
+        page = self.client.get(reverse('surveys:survey_question', args=[self.survey.id, 0]))
+        self.assertContains(page, 'Not listed? Type the name of the fast food chain you use')
+        self.assertContains(page, 'type="radio"')
+
+        response = self.answer_screening(other='Burger Barn')
+        self.assertEqual(response.redirect_chain[-1][0], reverse('surveys:survey_question', args=[self.survey.id, 1]))
+        answer = SurveyResponse.objects.get(user=self.user).answers.get(question=self.screening)
+        self.assertEqual(answer.text_answer, 'Burger Barn')
+
+    def test_chosen_option_is_shown_again_when_revisiting(self):
+        self.answer_screening(self.real)
+        page = self.client.get(reverse('surveys:survey_question', args=[self.survey.id, 0]))
+        self.assertContains(page, f'value="{self.real.id}"')
+        self.assertRegex(page.content.decode(), rf'value="{self.real.id}"[^>]*checked')
 
 
     def test_admin_can_lift_a_suspension(self):
@@ -319,8 +351,15 @@ class ScreeningGateLayoutTests(TestCase):
     def test_box_shown_even_without_category_wording(self):
         page = self.client.get(reverse('surveys:survey_question', args=[self.survey.id, 0]))
 
-        self.assertContains(page, 'Not listed? Type the name of the brand you use')
+        # No wording saved on the question: it comes from the category name.
+        self.assertContains(page, 'Not listed? Type the name of the fast food chain you use')
         self.assertContains(page, 'not-listed-input')
+
+    def test_generic_wording_when_the_category_name_gives_none(self):
+        SurveyCategory.objects.filter(pk=self.survey.category_id).update(name='Something New')
+        page = self.client.get(reverse('surveys:survey_question', args=[self.survey.id, 0]))
+
+        self.assertContains(page, 'Not listed? Type the name of the brand you use')
 
     def test_no_index_number_on_the_screening_step(self):
         page = self.client.get(reverse('surveys:survey_question', args=[self.survey.id, 0]))

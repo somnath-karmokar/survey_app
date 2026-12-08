@@ -3,7 +3,7 @@
 Each document is one industry for one country:
 
     Screening Gate (Mandatory)
-    S01. Which of the following ... have you visited ...?     <- screening question (multi-select)
+    S01. Which of the following ... have you visited ...?     <- screening question (one choice or typed)
     McDonald's / Foodie (red) / ... / None of the above (red)
     Part 1: ...                                               <- part / section headers (skipped)
     1. Customer Satisfaction Index (CSI)
@@ -286,7 +286,7 @@ def parse_document(path):
         if only.startswith('provide') or 'open text' in only or 'text response' in only or 'text entry' in only:
             q['type'], q['options'] = instruction_to_question(q['options'][0]['text'], q, result['warnings'])
     if result['screening'] is not None:
-        result['screening']['type'] = 'multiple_choice'
+        result['screening']['type'] = 'single_choice'      # one option, or typed in the box
     fill_sections(result['questions'], result['warnings'])
 
     if not result['questions']:

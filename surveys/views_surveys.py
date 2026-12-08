@@ -129,11 +129,14 @@ def survey_list(request):
 MAX_SECONDS_PER_QUESTION = 30 * 60      # timer: an idle tab can't add more than this per question
 
 
-def stored_answer_initial(question, answer):
-    """Form initial data for a saved Answer."""
+def stored_answer_initial(question, answer, screening=False):
+    """Form initial data for a saved Answer (a Screening Gate is one choice or typed text)."""
     field_name = f'question_{question.id}'
     if answer is None:
         return {}
+    if screening:
+        picked = list(answer.selected_choices.values_list('id', flat=True)[:1])
+        return {field_name: str(picked[0]) if picked else None, f'{field_name}_other': answer.text_answer or ''}
     if question.question_type in ('single_choice', 'multiple_choice'):
         values = [str(pk) for pk in answer.selected_choices.values_list('id', flat=True)]
         other = (answer.text_answer or '').strip()
@@ -146,7 +149,7 @@ def stored_answer_initial(question, answer):
     return {field_name: answer.text_answer}
 
 
-def save_answer(response, question, value, other_text, seconds=0):
+def save_answer(response, question, value, other_text, seconds=0, screening=False):
     """Create or replace the response's answer to one question, adding the time spent on it."""
     answer, _ = Answer.objects.get_or_create(response=response, question=question)
     if answer.answered_at is None:
@@ -154,7 +157,7 @@ def save_answer(response, question, value, other_text, seconds=0):
     answer.time_spent_seconds = (answer.time_spent_seconds or 0) + seconds
     answer.text_answer = None
     answer.rating_value = None
-    if question.question_type in ('single_choice', 'multiple_choice'):
+    if screening or question.question_type in ('single_choice', 'multiple_choice'):
         picked = value if isinstance(value, (list, tuple)) else [value]
         answer.selected_choices.set([v for v in picked if v and str(v) != SurveyResponseForm.OTHER_CHOICE_VALUE])
         answer.text_answer = other_text or None
@@ -232,6 +235,7 @@ def survey_detail(request, survey_id, question_index=None):
 
     current_question = questions[question_index]
     parts = question_parts(questions, screening_question_ids(questions))
+    is_screening = parts[question_index] == 0
     show_ad = False
 
     if request.method == 'POST':
@@ -244,7 +248,7 @@ def survey_detail(request, survey_id, question_index=None):
 
             # An untruthful answer (e.g. a made-up brand in the screening question)
             # ends the survey on the spot: nothing is kept and the user is suspended.
-            if current_question.question_type in ['single_choice', 'multiple_choice']:
+            if is_screening or current_question.question_type in ['single_choice', 'multiple_choice']:
                 picked = answer_value if isinstance(answer_value, (list, tuple)) else [answer_value]
                 picked_ids = [int(v) for v in picked if str(v).isdigit()]
                 picked_choices = list(Choice.objects.filter(question=current_question, id__in=picked_ids).order_by('id'))
@@ -265,7 +269,7 @@ def survey_detail(request, survey_id, question_index=None):
             if response is None:
                 response = SurveyResponse.objects.create(user=request.user, survey=survey)
             seconds = elapsed_seconds(request)
-            save_answer(response, current_question, answer_value, other_text, seconds)
+            save_answer(response, current_question, answer_value, other_text, seconds, screening=is_screening)
             SurveyResponse.objects.filter(pk=response.pk).update(
                 time_spent_seconds=F('time_spent_seconds') + seconds,
             )
@@ -296,16 +300,46 @@ def survey_detail(request, survey_id, question_index=None):
         initial_data = {}
         if response is not None and current_question.id in answered:
             initial_data = stored_answer_initial(
-                current_question, response.answers.filter(question=current_question).first(),
+                current_question, response.answers.filter(question=current_question).first(), screening=is_screening,
             )
         form = SurveyResponseForm(survey=survey, question_id=current_question.id, initial=initial_data)
 
     return render(request, 'surveys/survey_detail.html', survey_page_context(
-        request, survey, response, questions, parts, question_index, form, show_ad,
+        request, survey, response, questions, parts, question_index, form, show_ad, answered,
     ))
 
 
-def survey_page_context(request, survey, response, questions, parts, question_index, form, show_ad):
+def review_navigation(survey, questions, parts, answered, question_index):
+    """Links to revisit answered questions: every part and question up to the first
+    unanswered one (the furthest a user may go - questions can't be skipped)."""
+    total = len(questions)
+    resume_index = next((i for i, q in enumerate(questions) if q.id not in answered), total - 1)
+    url = lambda i: reverse('surveys:survey_question', args=[survey.id, i])
+    part_start = {}
+    for i, p in enumerate(parts):
+        part_start.setdefault(p, i)
+    groups, number = [], 0
+    for i in range(resume_index + 1):
+        p = parts[i]
+        if p:
+            number += 1
+        label = f'Q{number}. {questions[i].topic or questions[i].question_text}' if p else 'Screening question'
+        if not groups or groups[-1]['part'] != p:
+            groups.append({'part': p, 'questions': []})
+        groups[-1]['questions'].append({
+            'index': i, 'url': url(i), 'label': label[:80] + ('…' if len(label) > 80 else ''),
+            'answered': questions[i].id in answered, 'current': i == question_index,
+        })
+    return {
+        'resume_index': resume_index,
+        'resume_url': url(resume_index),
+        'is_reviewing': question_index < resume_index,      # looking at an answered question
+        'part_urls': {p: url(i) for p, i in part_start.items() if p and i <= resume_index},
+        'review_groups': groups,
+    }
+
+
+def survey_page_context(request, survey, response, questions, parts, question_index, form, show_ad, answered=()):
     from .lucky_draw import LuckyDrawView
     from .survey_progress import part_titles, survey_part_count
     total_questions = len(questions)
@@ -314,7 +348,9 @@ def survey_page_context(request, survey, response, questions, parts, question_in
     answered_count = response.answers.count() if response is not None else 0
     parts_total = max(parts) or survey_part_count()
     titles = part_titles(questions, parts)
+    review = review_navigation(survey, questions, parts, set(answered), question_index)
     return {
+        **review,
         'survey': survey,
         'form': form,
         'current_question': questions[question_index],
@@ -328,7 +364,8 @@ def survey_page_context(request, survey, response, questions, parts, question_in
         'parts_total': parts_total,
         'part_range': range(1, parts_total + 1),
         'part_title': titles.get(part, ''),                        # e.g. "Brand Reputation Ranking"
-        'part_steps': [{'number': n, 'title': titles.get(n, '')} for n in range(1, parts_total + 1)],
+        'part_steps': [{'number': n, 'title': titles.get(n, ''), 'url': review['part_urls'].get(n)}
+                       for n in range(1, parts_total + 1)],
         'part_question_number': (in_part.index(question_index) + 1) if part else 0,
         'part_question_total': len(in_part),
         'question_number': sum(1 for p in parts[:question_index + 1] if p),
